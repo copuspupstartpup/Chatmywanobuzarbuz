@@ -1,0 +1,192 @@
+
+# ============================================================
+# PLANT DESTRUCTION SYSTEM
+# Append below the existing code
+# ============================================================
+
+const EXPLOSION_WARNING_TIME := 1.2
+const EXPLOSION_BLINK_SPEED := 12.0
+
+var explosion_count := 0
+
+
+# This notification runs automatically every frame.
+func _notification(what: int) -> void:
+
+    if what != NOTIFICATION_PROCESS:
+        return
+
+    if game_finished:
+        return
+
+    var delta := get_process_delta_time()
+
+    for i in range(plants.size()):
+
+        var plant = plants[i]
+
+        if plant["harvested"]:
+            continue
+
+        # Initialize additional plant properties.
+
+        if not plant.has("critical_started"):
+
+            plant["critical_started"] = false
+            plant["critical_timer"] = 0.0
+            plant["original_color"] = plant["color"]
+            plant["exploded"] = false
+
+        # Start warning when moisture reaches zero.
+
+        if plant["moisture"] <= 0.0:
+
+            if not plant["critical_started"]:
+
+                plant["critical_started"] = true
+                plant["critical_timer"] = EXPLOSION_WARNING_TIME
+
+                show_message(
+                    "WARNING! PLANT CRITICALLY DRY!",
+                    RED
+                )
+
+            # Countdown.
+
+            plant["critical_timer"] -= delta
+
+            # Flashing red warning.
+
+            var flash := absf(
+                sin(elapsed * EXPLOSION_BLINK_SPEED)
+            )
+
+            plant["color"] = Color(
+                0.9,
+                0.18 + flash * 0.35,
+                0.15,
+                1.0
+            )
+
+            # Explosion.
+
+            if plant["critical_timer"] <= 0.0:
+
+                explode_plant(i)
+
+        else:
+
+            # Recover if the plant receives water in time.
+
+            if plant["critical_started"]:
+
+                plant["critical_started"] = false
+                plant["critical_timer"] = 0.0
+
+                plant["color"] = plant["original_color"]
+
+    queue_redraw()
+
+
+# ============================================================
+# EXPLOSION
+# ============================================================
+
+func explode_plant(index: int) -> void:
+
+    if index < 0 or index >= plants.size():
+        return
+
+    var plant = plants[index]
+
+    if plant["exploded"]:
+        return
+
+    plant["exploded"] = true
+
+    var explosion_position: Vector2 = plant["position"]
+
+    # Remember original plant color.
+
+    var original_color: Color = plant["original_color"]
+
+    # Main explosion.
+
+    create_burst(
+        explosion_position,
+        Color("#ff8b57"),
+        45
+    )
+
+    create_burst(
+        explosion_position,
+        Color("#ffdc8a"),
+        25
+    )
+
+    create_burst(
+        explosion_position,
+        original_color,
+        20
+    )
+
+    # Additional smoke particles.
+
+    create_smoke_effect(explosion_position)
+
+    # Remove plant from the greenhouse.
+
+    plant["harvested"] = true
+
+    # Move the destroyed plant outside the visible world.
+
+    plant["position"] = Vector2(-500, -500)
+
+    explosion_count += 1
+
+    show_message(
+        "PLANT DESTROYED! - GREENHOUSE DAMAGE",
+        RED
+    )
+
+    queue_redraw()
+
+
+# ============================================================
+# SMOKE EFFECT
+# ============================================================
+
+func create_smoke_effect(position: Vector2) -> void:
+
+    for i in range(18):
+
+        var direction := Vector2(
+            randf_range(-1.0, 1.0),
+            randf_range(-1.0, 1.0)
+        ).normalized()
+
+        particles.append({
+
+            "position": position,
+            "velocity": direction * randf_range(15.0, 65.0),
+
+            "color": Color("#87918a"),
+            "life": randf_range(0.7, 1.5),
+            "max_life": 1.5,
+            "size": randf_range(5.0, 11.0)
+
+        })
+
+
+# ============================================================
+# EXPLOSION STATISTICS
+# ============================================================
+
+func get_destroyed_plant_count() -> int:
+
+    return explosion_count
+
+
+func get_remaining_plant_count() -> int:
+
+    return plants.size() - explosion_count - harvested
