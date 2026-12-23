@@ -1,0 +1,1480 @@
+
+extends Node2D
+
+# ============================================================
+# TREASURE RUN: THE LOST ISLAND
+# Godot 4 | Single Node2D
+# ============================================================
+
+const W := 1100.0
+const H := 720.0
+
+const MAX_TIME := 600.0
+const MAX_HP := 5
+
+const SEA := 0
+const DESERT := 1
+const JUNGLE := 2
+const TREASURE := 3
+
+const WHITE := Color("#fff1d5")
+const GOLD := Color("#ffd16b")
+const RED := Color("#ff7770")
+const CYAN := Color("#82e9e9")
+const GREEN := Color("#8de0a0")
+
+var font: Font
+
+var zone := SEA
+var player := Vector2(120, 350)
+var velocity := Vector2.ZERO
+
+var hp := MAX_HP
+var time_left := MAX_TIME
+
+var shells := 0
+var has_key := false
+var switches := 0
+
+var game_over := false
+var victory := false
+
+var dash_timer := 0.0
+var dash_cooldown := 0.0
+var damage_cooldown := 0.0
+var interact_cooldown := 0.0
+
+var animation_time := 0.0
+var message := ""
+var message_time := 0.0
+var message_color := WHITE
+
+var hazards: Array[Dictionary] = []
+var objects: Array[Dictionary] = []
+var particles: Array[Dictionary] = []
+var decorations: Array[Dictionary] = []
+
+
+# ============================================================
+# INITIALIZATION
+# ============================================================
+
+func _ready() -> void:
+
+    get_window().size = Vector2i(1100, 720)
+
+    font = ThemeDB.fallback_font
+
+    randomize()
+
+    setup_zone()
+
+    show_message("THE LOST ISLAND AWAITS...", GOLD)
+
+    queue_redraw()
+
+
+# ============================================================
+# MAIN LOOP
+# ============================================================
+
+func _process(delta: float) -> void:
+
+    animation_time += delta
+
+    update_particles(delta)
+
+    if game_over:
+        queue_redraw()
+        return
+
+    time_left -= delta
+
+    if time_left <= 0:
+        time_left = 0
+        lose_game("TIME IS UP!")
+        return
+
+    dash_cooldown = maxf(0, dash_cooldown - delta)
+    damage_cooldown = maxf(0, damage_cooldown - delta)
+    interact_cooldown = maxf(0, interact_cooldown - delta)
+    dash_timer = maxf(0, dash_timer - delta)
+
+    message_time = maxf(0, message_time - delta)
+
+    update_player(delta)
+    update_hazards(delta)
+    check_hazard_collisions()
+
+    queue_redraw()
+
+
+# ============================================================
+# PLAYER
+# ============================================================
+
+func update_player(delta: float) -> void:
+
+    var direction := Vector2.ZERO
+
+    if Input.is_key_pressed(KEY_W):
+        direction.y -= 1
+
+    if Input.is_key_pressed(KEY_S):
+        direction.y += 1
+
+    if Input.is_key_pressed(KEY_A):
+        direction.x -= 1
+
+    if Input.is_key_pressed(KEY_D):
+        direction.x += 1
+
+    direction = direction.normalized()
+
+    var speed := 245.0
+
+    if dash_timer > 0:
+        speed = 600.0
+
+    if direction != Vector2.ZERO:
+
+        velocity = velocity.move_toward(
+            direction * speed,
+            1000.0 * delta
+        )
+
+    else:
+
+        velocity = velocity.move_toward(
+            Vector2.ZERO,
+            900.0 * delta
+        )
+
+    player += velocity * delta
+
+    player.x = clampf(player.x, 25, W - 25)
+    player.y = clampf(player.y, 135, H - 35)
+
+    if Input.is_key_pressed(KEY_SHIFT):
+        if dash_cooldown <= 0 and direction != Vector2.ZERO:
+            dash_timer = 0.18
+            dash_cooldown = 1.4
+
+            create_burst(player, CYAN, 8)
+
+    if Input.is_key_pressed(KEY_E):
+        interact()
+
+
+# ============================================================
+# ZONE SETUP
+# ============================================================
+
+func setup_zone() -> void:
+
+    hazards.clear()
+    objects.clear()
+    decorations.clear()
+
+    player = Vector2(100, 350)
+    velocity = Vector2.ZERO
+
+    match zone:
+
+        SEA:
+            setup_sea()
+
+        DESERT:
+            setup_desert()
+
+        JUNGLE:
+            setup_jungle()
+
+        TREASURE:
+            setup_treasure()
+
+
+# ============================================================
+# SEA
+# ============================================================
+
+func setup_sea() -> void:
+
+    for i in range(3):
+
+        objects.append({
+            "type": "shell",
+            "position": Vector2(
+                300 + i * 230,
+                230 + (i % 2) * 250
+            ),
+            "collected": false
+        })
+
+    for i in range(4):
+
+        hazards.append({
+            "type": "vortex",
+            "position": Vector2(
+                250 + i * 220,
+                180 + (i % 2) * 300
+            ),
+            "velocity": Vector2(
+                randf_range(-45, 45),
+                randf_range(-35, 35)
+            ),
+            "radius": 48.0
+        })
+
+    for i in range(7):
+
+        decorations.append({
+            "position": Vector2(
+                randf_range(100, 1000),
+                randf_range(160, 650)
+            ),
+            "size": randf_range(25, 55)
+        })
+
+    show_message("ZONE 1: THE DANGEROUS SEA", CYAN)
+
+
+# ============================================================
+# DESERT
+# ============================================================
+
+func setup_desert() -> void:
+
+    objects.append({
+        "type": "key",
+        "position": Vector2(810, 360),
+        "collected": false
+    })
+
+    for i in range(5):
+
+        hazards.append({
+            "type": "rock",
+            "position": Vector2(
+                220 + i * 175,
+                210 + (i % 2) * 260
+            ),
+            "velocity": Vector2(
+                randf_range(-90, 90),
+                randf_range(-25, 25)
+            ),
+            "radius": 27.0
+        })
+
+    for i in range(12):
+
+        decorations.append({
+            "position": Vector2(
+                randf_range(50, 1050),
+                randf_range(150, 660)
+            ),
+            "size": randf_range(15, 45)
+        })
+
+    show_message("ZONE 2: THE BURNING DESERT", GOLD)
+
+
+# ============================================================
+# JUNGLE
+# ============================================================
+
+func setup_jungle() -> void:
+
+    for i in range(3):
+
+        objects.append({
+            "type": "switch",
+            "position": Vector2(
+                330 + i * 220,
+                230 + (i % 2) * 240
+            ),
+            "activated": false
+        })
+
+    for i in range(7):
+
+        hazards.append({
+            "type": "trap",
+            "position": Vector2(
+                200 + i * 115,
+                180 + (i % 3) * 150
+            ),
+            "velocity": Vector2.ZERO,
+            "radius": 25.0
+        })
+
+    for i in range(18):
+
+        decorations.append({
+            "position": Vector2(
+                randf_range(40, 1060),
+                randf_range(150, 660)
+            ),
+            "size": randf_range(20, 50)
+        })
+
+    show_message("ZONE 3: THE FORGOTTEN JUNGLE", GREEN)
+
+
+# ============================================================
+# TREASURE ROOM
+# ============================================================
+
+func setup_treasure() -> void:
+
+    objects.append({
+        "type": "chest",
+        "position": Vector2(850, 370),
+        "opened": false
+    })
+
+    for i in range(8):
+
+        hazards.append({
+            "type": "guardian",
+            "position": Vector2(
+                250 + i * 90,
+                190 + (i % 2) * 300
+            ),
+            "velocity": Vector2(
+                randf_range(-60, 60),
+                randf_range(-50, 50)
+            ),
+            "radius": 23.0
+        })
+
+    show_message("FINAL CHALLENGE: THE TREASURE VAULT", GOLD)
+
+
+# ============================================================
+# HAZARD MOVEMENT
+# ============================================================
+
+func update_hazards(delta: float) -> void:
+
+    for hazard in hazards:
+
+        var type: String = hazard["type"]
+
+        if type == "trap":
+            continue
+
+        hazard["position"] += hazard["velocity"] * delta
+
+        var p: Vector2 = hazard["position"]
+
+        if p.x < 60 or p.x > W - 60:
+            hazard["velocity"].x *= -1
+
+        if p.y < 155 or p.y > H - 55:
+            hazard["velocity"].y *= -1
+
+        hazard["position"].x = clampf(p.x, 60, W - 60)
+        hazard["position"].y = clampf(p.y, 155, H - 55)
+
+
+# ============================================================
+# COLLISIONS
+# ============================================================
+
+func check_hazard_collisions() -> void:
+
+    if damage_cooldown > 0:
+        return
+
+    for hazard in hazards:
+
+        var distance := player.distance_to(
+            hazard["position"]
+        )
+
+        if distance < hazard["radius"] + 15:
+
+            take_damage()
+
+            var push: Vector2 = (
+                player - hazard["position"]
+            ).normalized()
+
+            player += push * 30
+
+            return
+
+
+func take_damage() -> void:
+
+    hp -= 1
+
+    damage_cooldown = 1.2
+
+    create_burst(player, RED, 20)
+
+    show_message(
+        "OUCH! -1 LIFE",
+        RED
+    )
+
+    if hp <= 0:
+        lose_game("YOU RAN OUT OF LIVES!")
+
+
+# ============================================================
+# INTERACTION
+# ============================================================
+
+func interact() -> void:
+
+    if interact_cooldown > 0:
+        return
+
+    interact_cooldown = 0.2
+
+    for obj in objects:
+
+        var distance := player.distance_to(
+            obj["position"]
+        )
+
+        if distance > 65:
+            continue
+
+        var type: String = obj["type"]
+
+        # SEA SHELLS
+
+        if type == "shell" and not obj["collected"]:
+
+            obj["collected"] = true
+            shells += 1
+
+            create_burst(obj["position"], CYAN, 18)
+
+            show_message(
+                "ANCIENT SEA FRAGMENT %d/3" % shells,
+                CYAN
+            )
+
+            return
+
+        # DESERT KEY
+
+        if type == "key" and not obj["collected"]:
+
+            obj["collected"] = true
+            has_key = true
+
+            create_burst(obj["position"], GOLD, 25)
+
+            show_message("ANCIENT KEY FOUND!", GOLD)
+
+            return
+
+        # JUNGLE SWITCHES
+
+        if type == "switch" and not obj["activated"]:
+
+            obj["activated"] = true
+            switches += 1
+
+            create_burst(obj["position"], GREEN, 20)
+
+            show_message(
+                "TEMPLE SWITCH %d/3" % switches,
+                GREEN
+            )
+
+            return
+
+        # TREASURE CHEST
+
+        if type == "chest" and not obj["opened"]:
+
+            obj["opened"] = true
+
+            victory = true
+            game_over = true
+
+            create_burst(obj["position"], GOLD, 80)
+
+            show_message("THE TREASURE IS YOURS!", GOLD)
+
+            return
+
+    # EXITS
+
+    if player.x > W - 100:
+
+        if zone == SEA:
+
+            if shells >= 3:
+                change_zone(DESERT)
+            else:
+                show_message("FIND ALL 3 FRAGMENTS!", RED)
+
+        elif zone == DESERT:
+
+            if has_key:
+                change_zone(JUNGLE)
+            else:
+                show_message("FIND THE ANCIENT KEY!", RED)
+
+        elif zone == JUNGLE:
+
+            if switches >= 3:
+                change_zone(TREASURE)
+            else:
+                show_message("ACTIVATE ALL 3 SWITCHES!", RED)
+
+        elif zone == TREASURE:
+
+            show_message("THE CHEST IS WAITING...", GOLD)
+
+
+# ============================================================
+# ZONE TRANSITIONS
+# ============================================================
+
+func change_zone(next_zone: int) -> void:
+
+    zone = next_zone
+
+    create_burst(
+        player,
+        GOLD,
+        35
+    )
+
+    setup_zone()
+
+
+# ============================================================
+# PARTICLES
+# ============================================================
+
+func create_burst(
+    position: Vector2,
+    color: Color,
+    amount: int
+) -> void:
+
+    for i in range(amount):
+
+        var angle := randf() * TAU
+
+        var speed := randf_range(40, 180)
+
+        particles.append({
+
+            "position": position,
+            "velocity": Vector2(
+                cos(angle),
+                sin(angle)
+            ) * speed,
+            "color": color,
+            "life": randf_range(0.3, 0.9),
+            "max_life": 0.9,
+            "size": randf_range(2, 6)
+
+        })
+
+
+func update_particles(delta: float) -> void:
+
+    for i in range(particles.size() - 1, -1, -1):
+
+        var p = particles[i]
+
+        p["position"] += p["velocity"] * delta
+        p["velocity"] *= 0.94
+
+        p["life"] -= delta
+
+        if p["life"] <= 0:
+            particles.remove_at(i)
+
+
+# ============================================================
+# MESSAGES
+# ============================================================
+
+func show_message(
+    text: String,
+    color: Color
+) -> void:
+
+    message = text
+    message_color = color
+    message_time = 2.5
+
+
+# ============================================================
+# GAME STATES
+# ============================================================
+
+func lose_game(reason: String) -> void:
+
+    game_over = true
+    victory = false
+
+    show_message(reason, RED)
+
+
+func restart_game() -> void:
+
+    zone = SEA
+
+    hp = MAX_HP
+    time_left = MAX_TIME
+
+    shells = 0
+    has_key = false
+    switches = 0
+
+    game_over = false
+    victory = false
+
+    dash_timer = 0
+    dash_cooldown = 0
+    damage_cooldown = 0
+
+    particles.clear()
+
+    setup_zone()
+
+    show_message("NEW ADVENTURE BEGINS!", GOLD)
+
+
+func _unhandled_input(event: InputEvent) -> void:
+
+    if event is InputEventKey:
+
+        if event.pressed and not event.echo:
+
+            if event.keycode == KEY_R and game_over:
+                restart_game()
+
+
+# ============================================================
+# DRAW MAIN
+# ============================================================
+
+func _draw() -> void:
+
+    draw_background()
+    draw_decorations()
+    draw_hazards()
+    draw_objects()
+    draw_exit()
+    draw_player()
+    draw_particles()
+    draw_hud()
+
+    if game_over:
+        draw_end_screen()
+
+
+# ============================================================
+# BACKGROUND
+# ============================================================
+
+func draw_background() -> void:
+
+    var background := Color("#173d59")
+
+    match zone:
+
+        SEA:
+            background = Color("#164d68")
+
+        DESERT:
+            background = Color("#b66c3d")
+
+        JUNGLE:
+            background = Color("#17452f")
+
+        TREASURE:
+            background = Color("#302444")
+
+    draw_rect(
+        Rect2(0, 0, W, H),
+        background
+    )
+
+    # Decorative ground texture.
+
+    for i in range(75):
+
+        var x := float((i * 173 + 31) % 1080)
+        var y := float((i * 239 + 120) % 550) + 145
+
+        var color := Color(1, 1, 1, 0.045)
+
+        draw_circle(
+            Vector2(x, y),
+            3 + (i % 4),
+            color
+        )
+
+    # Water waves.
+
+    if zone == SEA:
+
+        for i in range(18):
+
+            var y := 160.0 + i * 28
+
+            var offset := sin(animation_time * 1.5 + i) * 18
+
+            draw_line(
+                Vector2(0 + offset, y),
+                Vector2(1100 + offset, y),
+                Color(0.4, 0.85, 0.95, 0.12),
+                2
+            )
+
+    # Desert sand dunes.
+
+    if zone == DESERT:
+
+        for i in range(12):
+
+            var y := 170.0 + i * 42
+
+            draw_arc(
+                Vector2(500, y),
+                240 + i * 10,
+                0,
+                PI,
+                32,
+                Color(1.0, 0.8, 0.45, 0.12),
+                8
+            )
+
+    # Jungle foliage.
+
+    if zone == JUNGLE:
+
+        for i in range(18):
+
+            var x := float((i * 173 + 40) % 1080)
+
+            draw_circle(
+                Vector2(x, 150),
+                30,
+                Color("#235a37")
+            )
+
+            draw_circle(
+                Vector2(x, 680),
+                35,
+                Color("#235a37")
+            )
+
+    # Treasure room floor.
+
+    if zone == TREASURE:
+
+        for x in range(100, 1100, 100):
+
+            draw_line(
+                Vector2(x, 140),
+                Vector2(x, 700),
+                Color(1, 0.8, 0.5, 0.08),
+                2
+            )
+
+
+# ============================================================
+# DECORATIONS
+# ============================================================
+
+func draw_decorations() -> void:
+
+    for decoration in decorations:
+
+        var p: Vector2 = decoration["position"]
+
+        var size: float = decoration["size"]
+
+        match zone:
+
+            SEA:
+
+                draw_circle(
+                    p,
+                    size,
+                    Color("#397d76")
+                )
+
+                draw_circle(
+                    p + Vector2(-size * 0.2, -size * 0.2),
+                    size * 0.7,
+                    Color("#65a88b")
+                )
+
+            DESERT:
+
+                draw_circle(
+                    p,
+                    size,
+                    Color("#d28a4f")
+                )
+
+                draw_circle(
+                    p + Vector2(-5, -5),
+                    size * 0.65,
+                    Color("#e6a76c")
+                )
+
+            JUNGLE:
+
+                draw_circle(
+                    p,
+                    size,
+                    Color("#285e36")
+                )
+
+                draw_circle(
+                    p + Vector2(-6, -6),
+                    size * 0.6,
+                    Color("#4c9a50")
+                )
+
+            TREASURE:
+
+                draw_circle(
+                    p,
+                    size * 0.3,
+                    Color("#a88948")
+                )
+
+
+# ============================================================
+# HAZARD DRAWING
+# ============================================================
+
+func draw_hazards() -> void:
+
+    for hazard in hazards:
+
+        var p: Vector2 = hazard["position"]
+
+        var radius: float = hazard["radius"]
+
+        match hazard["type"]:
+
+            "vortex":
+
+                var rotation := animation_time * 2
+
+                draw_circle(
+                    p,
+                    radius + 12,
+                    Color(0.4, 0.9, 1.0, 0.12)
+                )
+
+                for i in range(4):
+
+                    draw_arc(
+                        p,
+                        radius * (0.25 + i * 0.17),
+                        rotation + i,
+                        rotation + i + PI,
+                        32,
+                        Color("#80e8ec"),
+                        5
+                    )
+
+            "rock":
+
+                draw_circle(
+                    p,
+                    radius,
+                    Color("#69402e")
+                )
+
+                draw_circle(
+                    p + Vector2(-7, -7),
+                    radius * 0.6,
+                    Color("#bd8151")
+                )
+
+            "trap":
+
+                var pulse := sin(animation_time * 4 + p.x) * 4
+
+                draw_circle(
+                    p,
+                    radius + pulse,
+                    Color(1, 0.2, 0.2, 0.13)
+                )
+
+                draw_circle(
+                    p,
+                    radius,
+                    Color("#704735")
+                )
+
+                draw_line(
+                    p + Vector2(-12, -12),
+                    p + Vector2(12, 12),
+                    RED,
+                    4
+                )
+
+                draw_line(
+                    p + Vector2(12, -12),
+                    p + Vector2(-12, 12),
+                    RED,
+                    4
+                )
+
+            "guardian":
+
+                draw_circle(
+                    p,
+                    radius + 5,
+                    Color(1, 0.7, 0.2, 0.16)
+                )
+
+                draw_circle(
+                    p,
+                    radius,
+                    Color("#927045")
+                )
+
+                draw_circle(
+                    p,
+                    7,
+                    GOLD
+                )
+
+
+# ============================================================
+# OBJECTS
+# ============================================================
+
+func draw_objects() -> void:
+
+    for obj in objects:
+
+        var p: Vector2 = obj["position"]
+
+        var type: String = obj["type"]
+
+        if type == "shell":
+
+            if obj["collected"]:
+                continue
+
+            var pulse := sin(animation_time * 4 + p.x) * 3
+
+            draw_circle(
+                p,
+                17 + pulse,
+                Color(0.4, 0.9, 1, 0.17)
+            )
+
+            draw_circle(
+                p,
+                10,
+                Color("#b5edf0")
+            )
+
+            draw_arc(
+                p,
+                8,
+                PI,
+                TAU,
+                24,
+                Color("#347b8b"),
+                3
+            )
+
+        elif type == "key":
+
+            if obj["collected"]:
+                continue
+
+            draw_circle(
+                p,
+                18,
+                Color(1, 0.8, 0.2, 0.16)
+            )
+
+            draw_circle(
+                p,
+                9,
+                GOLD
+            )
+
+            draw_rect(
+                Rect2(p + Vector2(6, -3), Vector2(17, 6)),
+                GOLD
+            )
+
+            draw_rect(
+                Rect2(p + Vector2(17, 0), Vector2(4, 9)),
+                GOLD
+            )
+
+        elif type == "switch":
+
+            var active: bool = obj["activated"]
+
+            var color := GREEN if active else Color("#7d6245")
+
+            draw_circle(
+                p,
+                27,
+                Color(color.r, color.g, color.b, 0.18)
+            )
+
+            draw_rect(
+                Rect2(p - Vector2(18, 18), Vector2(36, 36)),
+                color
+            )
+
+            draw_circle(
+                p,
+                8,
+                Color("#eaffcb") if active else Color("#463c31")
+            )
+
+        elif type == "chest":
+
+            draw_rect(
+                Rect2(p - Vector2(40, 25), Vector2(80, 55)),
+                Color("#9b5729")
+            )
+
+            draw_rect(
+                Rect2(p - Vector2(40, 25), Vector2(80, 17)),
+                Color("#e3a343")
+            )
+
+            draw_rect(
+                Rect2(p - Vector2(5, -8), Vector2(10, 18)),
+                GOLD
+            )
+
+            if obj["opened"]:
+
+                draw_circle(
+                    p,
+                    85 + sin(animation_time * 3) * 8,
+                    Color(1, 0.8, 0.2, 0.15)
+                )
+
+
+# ============================================================
+# EXIT
+# ============================================================
+
+func draw_exit() -> void:
+
+    var color := GOLD
+
+    if zone == SEA and shells < 3:
+        color = Color("#657b84")
+
+    elif zone == DESERT and not has_key:
+        color = Color("#80624a")
+
+    elif zone == JUNGLE and switches < 3:
+        color = Color("#55764c")
+
+    draw_rect(
+        Rect2(W - 55, 280, 35, 150),
+        color
+    )
+
+    draw_rect(
+        Rect2(W - 50, 290, 25, 130),
+        Color("#302b28")
+    )
+
+    draw_string(
+        font,
+        Vector2(W - 110, 265),
+        "EXIT",
+        HORIZONTAL_ALIGNMENT_CENTER,
+        80,
+        13,
+        WHITE
+    )
+
+
+# ============================================================
+# PLAYER DRAWING
+# ============================================================
+
+func draw_player() -> void:
+
+    var p := player
+
+    # Shadow.
+
+    draw_circle(
+        p + Vector2(3, 7),
+        18,
+        Color(0, 0, 0, 0.25)
+    )
+
+    # Dash glow.
+
+    if dash_timer > 0:
+
+        draw_circle(
+            p,
+            28,
+            Color(0.4, 0.9, 1, 0.2)
+        )
+
+    # Damage flash.
+
+    var player_color := Color("#f0d0a1")
+
+    if damage_cooldown > 0:
+        if int(animation_time * 12) % 2 == 0:
+            player_color = RED
+
+    draw_circle(
+        p,
+        16,
+        Color("#684b38")
+    )
+
+    draw_circle(
+        p,
+        12,
+        player_color
+    )
+
+    draw_circle(
+        p + Vector2(4, -3),
+        3,
+        Color("#343c38")
+    )
+
+    draw_line(
+        p + Vector2(-9, 12),
+        p + Vector2(9, 12),
+        Color("#573d30"),
+        4
+    )
+
+
+# ============================================================
+# PARTICLES
+# ============================================================
+
+func draw_particles() -> void:
+
+    for particle in particles:
+
+        var alpha := clampf(
+            particle["life"] / particle["max_life"],
+            0,
+            1
+        )
+
+        var color: Color = particle["color"]
+
+        color.a = alpha
+
+        draw_circle(
+            particle["position"],
+            particle["size"] * alpha,
+            color
+        )
+
+
+# ============================================================
+# HUD
+# ============================================================
+
+func draw_hud() -> void:
+
+    draw_rect(
+        Rect2(0, 0, W, 115),
+        Color("#17252b")
+    )
+
+    draw_line(
+        Vector2(0, 115),
+        Vector2(W, 115),
+        Color("#d4ae69"),
+        2
+    )
+
+    var zone_name := ""
+
+    match zone:
+
+        SEA:
+            zone_name = "THE DANGEROUS SEA"
+
+        DESERT:
+            zone_name = "THE BURNING DESERT"
+
+        JUNGLE:
+            zone_name = "THE FORGOTTEN JUNGLE"
+
+        TREASURE:
+            zone_name = "THE TREASURE VAULT"
+
+    draw_string(
+        font,
+        Vector2(25, 38),
+        "TREASURE RUN",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        23,
+        GOLD
+    )
+
+    draw_string(
+        font,
+        Vector2(25, 67),
+        zone_name,
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        13,
+        WHITE
+    )
+
+    # Lives.
+
+    draw_string(
+        font,
+        Vector2(370, 35),
+        "LIVES",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        12,
+        WHITE
+    )
+
+    for i in range(MAX_HP):
+
+        var color := RED if i < hp else Color("#493c3c")
+
+        draw_circle(
+            Vector2(380 + i * 27, 62),
+            9,
+            color
+        )
+
+    # Timer.
+
+    var minutes := int(time_left) / 60
+    var seconds := int(time_left) % 60
+
+    draw_string(
+        font,
+        Vector2(590, 40),
+        "TIME REMAINING",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        11,
+        WHITE
+    )
+
+    draw_string(
+        font,
+        Vector2(590, 75),
+        "%02d:%02d" % [minutes, seconds],
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        24,
+        GOLD if time_left > 60 else RED
+    )
+
+    # Objectives.
+
+    draw_string(
+        font,
+        Vector2(830, 35),
+        "OBJECTIVE",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        11,
+        WHITE
+    )
+
+    var objective := ""
+
+    match zone:
+
+        SEA:
+            objective = "FRAGMENTS: %d/3" % shells
+
+        DESERT:
+            objective = "KEY: " + ("FOUND" if has_key else "MISSING")
+
+        JUNGLE:
+            objective = "SWITCHES: %d/3" % switches
+
+        TREASURE:
+            objective = "FIND THE CHEST"
+
+    draw_string(
+        font,
+        Vector2(830, 65),
+        objective,
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        16,
+        GOLD
+    )
+
+    # Controls.
+
+    draw_rect(
+        Rect2(0, H - 45, W, 45),
+        Color("#17252b")
+    )
+
+    draw_string(
+        font,
+        Vector2(25, H - 17),
+        "WASD: MOVE     SHIFT: DASH     E: INTERACT",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        13,
+        WHITE
+    )
+
+    if message_time > 0:
+
+        draw_rect(
+            Rect2(260, 125, 580, 42),
+            Color(0.05, 0.08, 0.08, 0.85)
+        )
+
+        draw_string(
+            font,
+            Vector2(550, 152),
+            message,
+            HORIZONTAL_ALIGNMENT_CENTER,
+            560,
+            16,
+            message_color
+        )
+
+
+# ============================================================
+# END SCREEN
+# ============================================================
+
+func draw_end_screen() -> void:
+
+    draw_rect(
+        Rect2(0, 0, W, H),
+        Color(0.02, 0.03, 0.04, 0.86)
+    )
+
+    if victory:
+
+        draw_string(
+            font,
+            Vector2(550, 235),
+            "TREASURE DISCOVERED!",
+            HORIZONTAL_ALIGNMENT_CENTER,
+            650,
+            34,
+            GOLD
+        )
+
+        draw_string(
+            font,
+            Vector2(550, 295),
+            "YOU CONQUERED THE LOST ISLAND",
+            HORIZONTAL_ALIGNMENT_CENTER,
+            650,
+            17,
+            WHITE
+        )
+
+        var elapsed := int(MAX_TIME - time_left)
+
+        draw_string(
+            font,
+            Vector2(550, 365),
+            "TIME: %02d:%02d" % [
+                elapsed / 60,
+                elapsed % 60
+            ],
+            HORIZONTAL_ALIGNMENT_CENTER,
+            400,
+            22,
+            CYAN
+        )
+
+        draw_string(
+            font,
+            Vector2(550, 405),
+            "REMAINING LIVES: %d" % hp,
+            HORIZONTAL_ALIGNMENT_CENTER,
+            400,
+            18,
+            GREEN
+        )
+
+        draw_string(
+            font,
+            Vector2(550, 470),
+            "THE ISLAND WILL REMEMBER YOU.",
+            HORIZONTAL_ALIGNMENT_CENTER,
+            600,
+            15,
+            GOLD
+        )
+
+    else:
+
+        draw_string(
+            font,
+            Vector2(550, 260),
+            "ADVENTURE FAILED",
+            HORIZONTAL_ALIGNMENT_CENTER,
+            600,
+            34,
+            RED
+        )
+
+        draw_string(
+            font,
+            Vector2(550, 325),
+            "YOU REACHED ZONE %d" % (zone + 1),
+            HORIZONTAL_ALIGNMENT_CENTER,
+            400,
+            19,
+            WHITE
+        )
+
+        draw_string(
+            font,
+            Vector2(550, 385),
+            message,
+            HORIZONTAL_ALIGNMENT_CENTER,
+            650,
+            17,
+            RED
+        )
+
+    draw_string(
+        font,
+        Vector2(550, 540),
+        "PRESS R TO TRY AGAIN",
+        HORIZONTAL_ALIGNMENT_CENTER,
+        500,
+        19,
+        GOLD
+    )
