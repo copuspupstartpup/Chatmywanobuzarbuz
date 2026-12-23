@@ -1,0 +1,1782 @@
+
+extends Node2D
+
+# ============================================================
+# MEAT ON MARS: SCRAP RUN
+# Godot 4 | Single Node2D | Procedural game
+# ============================================================
+
+const WORLD_SIZE := Vector2(2400, 1800)
+
+const BASE_POS := Vector2(1200, 900)
+
+const MAX_HP := 100.0
+const MAX_CARGO := 12
+
+const NORMAL_SPEED := 320.0
+const BOOST_SPEED := 540.0
+const ACCELERATION := 390.0
+const FRICTION := 150.0
+
+const RESOURCE_COUNT := 55
+const OBSTACLE_COUNT := 65
+const TORNADO_COUNT := 5
+
+const BASE_RADIUS := 135.0
+
+const BG := Color("#321e1c")
+const SAND := Color("#a64f38")
+const LIGHT := Color("#f0c6a0")
+const CYAN := Color("#74e2e8")
+const GREEN := Color("#8bd59a")
+const GOLD := Color("#f4c778")
+const RED := Color("#f07869")
+
+const RESOURCE_TYPES := [
+    "METAL",
+    "CHIP",
+    "CELL"
+]
+
+const RESOURCE_COLORS := [
+    Color("#c1cbd0"),
+    Color("#73dce0"),
+    Color("#e9c36c")
+]
+
+const RESOURCE_VALUES := [
+    1,
+    2,
+    3
+]
+
+var font: Font
+
+var player_pos := Vector2(1370, 1050)
+var player_velocity := Vector2.ZERO
+
+var hp := MAX_HP
+
+var cargo := {
+    "METAL": 0,
+    "CHIP": 0,
+    "CELL": 0
+}
+
+var stored := {
+    "METAL": 0,
+    "CHIP": 0,
+    "CELL": 0
+}
+
+var cargo_total := 0
+
+var burgers := 0.0
+var total_burgers := 0.0
+
+var reactor_level := 1
+var reactor_production := 0.0
+
+var reactor_timer := 0.0
+
+var expedition_time := 0.0
+var total_distance := 0.0
+
+var damage_cooldown := 0.0
+var pickup_cooldown := 0.0
+
+var message := ""
+var message_timer := 0.0
+var message_color := LIGHT
+
+var game_over := false
+var victory := false
+
+var resources: Array[Dictionary] = []
+var obstacles: Array[Dictionary] = []
+var tornados: Array[Dictionary] = []
+var particles: Array[Dictionary] = []
+var stars: Array[Dictionary] = []
+
+var camera_pos := Vector2.ZERO
+
+var boost_active := false
+var engine_phase := 0.0
+
+var collected_total := 0
+var destroyed_total := 0
+
+
+# ============================================================
+# INITIALIZATION
+# ============================================================
+
+func _ready() -> void:
+
+    get_window().size = Vector2i(1100, 720)
+
+    font = ThemeDB.fallback_font
+
+    randomize()
+
+    generate_resources()
+    generate_obstacles()
+    generate_tornados()
+    generate_stars()
+
+    reactor_production = 1.0
+
+    show_message(
+        "MARS EXPEDITION INITIALIZED",
+        CYAN
+    )
+
+    queue_redraw()
+
+
+# ============================================================
+# WORLD GENERATION
+# ============================================================
+
+func generate_resources() -> void:
+
+    resources.clear()
+
+    for i in range(RESOURCE_COUNT):
+
+        var position := random_world_position(230)
+
+        var type_index := randi_range(0, 2)
+
+        resources.append({
+
+            "position": position,
+            "type": RESOURCE_TYPES[type_index],
+            "color": RESOURCE_COLORS[type_index],
+            "value": RESOURCE_VALUES[type_index],
+
+            "rotation": randf() * TAU,
+            "phase": randf() * TAU,
+
+            "collected": false
+
+        })
+
+
+func generate_obstacles() -> void:
+
+    obstacles.clear()
+
+    for i in range(OBSTACLE_COUNT):
+
+        var position := random_world_position(250)
+
+        if position.distance_to(BASE_POS) < 280:
+            continue
+
+        obstacles.append({
+
+            "position": position,
+            "radius": randf_range(24, 65),
+            "rotation": randf() * TAU,
+            "color": Color("#713e32").lerp(
+                Color("#bd7050"),
+                randf()
+            )
+
+        })
+
+
+func generate_tornados() -> void:
+
+    tornados.clear()
+
+    for i in range(TORNADO_COUNT):
+
+        var position := random_world_position(350)
+
+        tornados.append({
+
+            "position": position,
+            "velocity": Vector2(
+                randf_range(-100, 100),
+                randf_range(-100, 100)
+            ),
+
+            "radius": randf_range(75, 110),
+            "rotation": randf() * TAU,
+            "speed": randf_range(0.7, 1.5)
+
+        })
+
+
+func generate_stars() -> void:
+
+    stars.clear()
+
+    for i in range(220):
+
+        stars.append({
+
+            "position": Vector2(
+                randf_range(0, WORLD_SIZE.x),
+                randf_range(0, WORLD_SIZE.y)
+            ),
+
+            "size": randf_range(1, 3)
+
+        })
+
+
+func random_world_position(margin: float) -> Vector2:
+
+    return Vector2(
+        randf_range(margin, WORLD_SIZE.x - margin),
+        randf_range(margin, WORLD_SIZE.y - margin)
+    )
+
+
+# ============================================================
+# MAIN LOOP
+# ============================================================
+
+func _process(delta: float) -> void:
+
+    if game_over:
+        update_particles(delta)
+        queue_redraw()
+        return
+
+    expedition_time += delta
+
+    engine_phase += delta
+
+    damage_cooldown = maxf(
+        damage_cooldown - delta,
+        0
+    )
+
+    pickup_cooldown = maxf(
+        pickup_cooldown - delta,
+        0
+    )
+
+    update_player(delta)
+    update_tornados(delta)
+    update_collisions()
+    update_reactor(delta)
+    update_particles(delta)
+    update_message(delta)
+    update_camera(delta)
+
+    total_distance += player_velocity.length() * delta
+
+    queue_redraw()
+
+
+# ============================================================
+# DRONE MOVEMENT
+# ============================================================
+
+func update_player(delta: float) -> void:
+
+    var direction := Vector2.ZERO
+
+    if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+        direction.y -= 1
+
+    if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+        direction.y += 1
+
+    if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+        direction.x -= 1
+
+    if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+        direction.x += 1
+
+    direction = direction.normalized()
+
+    boost_active = Input.is_key_pressed(KEY_SHIFT)
+
+    var target_speed := NORMAL_SPEED
+
+    if boost_active:
+        target_speed = BOOST_SPEED
+
+    if direction != Vector2.ZERO:
+
+        player_velocity = player_velocity.move_toward(
+            direction * target_speed,
+            ACCELERATION * delta
+        )
+
+    else:
+
+        player_velocity = player_velocity.move_toward(
+            Vector2.ZERO,
+            FRICTION * delta
+        )
+
+    player_pos += player_velocity * delta
+
+    player_pos.x = clampf(
+        player_pos.x,
+        35,
+        WORLD_SIZE.x - 35
+    )
+
+    player_pos.y = clampf(
+        player_pos.y,
+        35,
+        WORLD_SIZE.y - 35
+    )
+
+    if Input.is_key_pressed(KEY_E):
+        interact()
+
+    # Engine particles.
+
+    if player_velocity.length() > 70:
+
+        if randf() < delta * 16:
+
+            var back := -player_velocity.normalized()
+
+            create_particle(
+                player_pos + back * 22,
+                back * randf_range(30, 90),
+                CYAN,
+                0.5,
+                3
+            )
+
+
+# ============================================================
+# CAMERA
+# ============================================================
+
+func update_camera(delta: float) -> void:
+
+    var viewport := get_viewport_rect().size
+
+    var target := player_pos - viewport / 2.0
+
+    target.x = clampf(
+        target.x,
+        0,
+        WORLD_SIZE.x - viewport.x
+    )
+
+    target.y = clampf(
+        target.y,
+        0,
+        WORLD_SIZE.y - viewport.y
+    )
+
+    camera_pos = camera_pos.lerp(
+        target,
+        minf(delta * 5.0, 1.0)
+    )
+
+
+# ============================================================
+# RESOURCE PICKUP
+# ============================================================
+
+func interact() -> void:
+
+    if pickup_cooldown > 0:
+        return
+
+    var base_distance := player_pos.distance_to(BASE_POS)
+
+    if base_distance < BASE_RADIUS + 65:
+
+        deposit_cargo()
+        return
+
+    var closest_index := -1
+    var closest_distance := 75.0
+
+    for i in range(resources.size()):
+
+        var resource = resources[i]
+
+        if resource["collected"]:
+            continue
+
+        var distance := player_pos.distance_to(
+            resource["position"]
+        )
+
+        if distance < closest_distance:
+
+            closest_distance = distance
+            closest_index = i
+
+    if closest_index == -1:
+        return
+
+    if cargo_total >= MAX_CARGO:
+
+        show_message(
+            "CARGO FULL! RETURN TO BASE",
+            RED
+        )
+
+        return
+
+    var resource = resources[closest_index]
+
+    var type: String = resource["type"]
+
+    cargo[type] += 1
+    cargo_total += 1
+
+    collected_total += 1
+
+    resource["collected"] = true
+
+    create_burst(
+        resource["position"],
+        resource["color"],
+        12
+    )
+
+    show_message(
+        "+1 " + type,
+        resource["color"]
+    )
+
+    pickup_cooldown = 0.25
+
+
+# ============================================================
+# CARGO MANAGEMENT
+# ============================================================
+
+func deposit_cargo() -> void:
+
+    if cargo_total <= 0:
+
+        show_message(
+            "CARGO HOLD IS EMPTY",
+            LIGHT
+        )
+
+        return
+
+    stored["METAL"] += cargo["METAL"]
+    stored["CHIP"] += cargo["CHIP"]
+    stored["CELL"] += cargo["CELL"]
+
+    var deposited := cargo_total
+
+    cargo["METAL"] = 0
+    cargo["CHIP"] = 0
+    cargo["CELL"] = 0
+
+    cargo_total = 0
+
+    create_burst(
+        BASE_POS,
+        CYAN,
+        35
+    )
+
+    show_message(
+        "CARGO DEPOSITED: %d ITEMS" % deposited,
+        GREEN
+    )
+
+
+# ============================================================
+# TORNADO SYSTEM
+# ============================================================
+
+func update_tornados(delta: float) -> void:
+
+    for tornado in tornados:
+
+        tornado["rotation"] += delta * tornado["speed"]
+
+        tornado["position"] += tornado["velocity"] * delta
+
+        var p: Vector2 = tornado["position"]
+
+        if p.x < 100 or p.x > WORLD_SIZE.x - 100:
+            tornado["velocity"].x *= -1
+
+        if p.y < 100 or p.y > WORLD_SIZE.y - 100:
+            tornado["velocity"].y *= -1
+
+        # Slight random direction changes.
+
+        if randf() < delta * 0.35:
+
+            tornado["velocity"] = tornado["velocity"].rotated(
+                randf_range(-0.4, 0.4)
+            )
+
+        tornado["position"].x = clampf(
+            tornado["position"].x,
+            100,
+            WORLD_SIZE.x - 100
+        )
+
+        tornado["position"].y = clampf(
+            tornado["position"].y,
+            100,
+            WORLD_SIZE.y - 100
+        )
+
+
+# ============================================================
+# COLLISION SYSTEM
+# ============================================================
+
+func update_collisions() -> void:
+
+    if damage_cooldown > 0:
+        return
+
+    # Collision with rocks.
+
+    for obstacle in obstacles:
+
+        var distance := player_pos.distance_to(
+            obstacle["position"]
+        )
+
+        if distance < obstacle["radius"] + 19:
+
+            damage_drone(
+                20,
+                "ROCK COLLISION!"
+            )
+
+            var push := (
+                player_pos - obstacle["position"]
+            ).normalized()
+
+            player_pos += push * 24
+            player_velocity *= -0.45
+
+            return
+
+    # Collision with tornadoes.
+
+    for tornado in tornados:
+
+        var distance := player_pos.distance_to(
+            tornado["position"]
+        )
+
+        if distance < tornado["radius"] * 0.65:
+
+            damage_drone(
+                12,
+                "SANDSTORM DAMAGE!"
+            )
+
+            var push := (
+                player_pos - tornado["position"]
+            ).normalized()
+
+            player_velocity += push * 240
+
+            return
+
+
+func damage_drone(amount: float, reason: String) -> void:
+
+    hp -= amount
+
+    hp = maxf(hp, 0)
+
+    damage_cooldown = 1.0
+
+    show_message(
+        reason + "  -%d HP" % int(amount),
+        RED
+    )
+
+    create_burst(
+        player_pos,
+        RED,
+        25
+    )
+
+    if hp <= 0:
+
+        destroy_drone()
+
+
+# ============================================================
+# DRONE DESTRUCTION
+# ============================================================
+
+func destroy_drone() -> void:
+
+    destroyed_total += 1
+
+    create_burst(
+        player_pos,
+        Color("#ff8b57"),
+        60
+    )
+
+    create_burst(
+        player_pos,
+        GOLD,
+        30
+    )
+
+    game_over = true
+
+    show_message(
+        "DRONE DESTROYED",
+        RED
+    )
+
+
+func restart_game() -> void:
+
+    player_pos = BASE_POS + Vector2(120, 120)
+
+    player_velocity = Vector2.ZERO
+
+    hp = MAX_HP
+
+    cargo = {
+        "METAL": 0,
+        "CHIP": 0,
+        "CELL": 0
+    }
+
+    cargo_total = 0
+
+    game_over = false
+
+    damage_cooldown = 0
+    pickup_cooldown = 0
+
+    particles.clear()
+
+    generate_resources()
+
+    show_message(
+        "NEW DRONE DEPLOYED",
+        CYAN
+    )
+
+
+func _unhandled_input(event: InputEvent) -> void:
+
+    if event is InputEventKey:
+
+        if event.pressed and not event.echo:
+
+            if event.keycode == KEY_R and game_over:
+                restart_game()
+
+
+# ============================================================
+# BIOREACTOR
+# ============================================================
+
+func update_reactor(delta: float) -> void:
+
+    reactor_timer += delta
+
+    var production_rate := float(reactor_level)
+
+    burgers += production_rate * delta
+
+    if burgers >= 1.0:
+
+        var produced := int(burgers)
+
+        burgers -= produced
+
+        total_burgers += produced
+
+
+func get_upgrade_cost() -> Dictionary:
+
+    match reactor_level:
+
+        1:
+            return {
+                "METAL": 8,
+                "CHIP": 3,
+                "CELL": 2
+            }
+
+        2:
+            return {
+                "METAL": 14,
+                "CHIP": 7,
+                "CELL": 5
+            }
+
+        3:
+            return {
+                "METAL": 22,
+                "CHIP": 12,
+                "CELL": 9
+            }
+
+        _:
+            return {}
+
+
+func upgrade_reactor() -> void:
+
+    if reactor_level >= 4:
+
+        show_message(
+            "REACTOR IS AT MAXIMUM LEVEL",
+            GOLD
+        )
+
+        return
+
+    var cost := get_upgrade_cost()
+
+    for type in cost:
+
+        if stored[type] < cost[type]:
+
+            show_message(
+                "NOT ENOUGH COMPONENTS!",
+                RED
+            )
+
+            return
+
+    for type in cost:
+
+        stored[type] -= cost[type]
+
+    reactor_level += 1
+
+    reactor_production = float(reactor_level)
+
+    create_burst(
+        BASE_POS,
+        GOLD,
+        45
+    )
+
+    show_message(
+        "BIOREACTOR UPGRADED! LEVEL %d" % reactor_level,
+        GOLD
+    )
+
+
+# ============================================================
+# BASE INTERACTION
+# ============================================================
+
+func base_interaction() -> void:
+
+    deposit_cargo()
+
+
+# ============================================================
+# PARTICLES
+# ============================================================
+
+func create_particle(
+    position: Vector2,
+    velocity: Vector2,
+    color: Color,
+    life: float,
+    size: float
+) -> void:
+
+    particles.append({
+
+        "position": position,
+        "velocity": velocity,
+        "color": color,
+        "life": life,
+        "max_life": life,
+        "size": size
+
+    })
+
+
+func create_burst(
+    position: Vector2,
+    color: Color,
+    amount: int
+) -> void:
+
+    for i in range(amount):
+
+        var angle := randf() * TAU
+
+        var speed := randf_range(30, 180)
+
+        var velocity := Vector2(
+            cos(angle),
+            sin(angle)
+        ) * speed
+
+        create_particle(
+            position,
+            velocity,
+            color,
+            randf_range(0.4, 1.2),
+            randf_range(2, 6)
+        )
+
+
+func update_particles(delta: float) -> void:
+
+    for i in range(particles.size() - 1, -1, -1):
+
+        var p = particles[i]
+
+        p["position"] += p["velocity"] * delta
+
+        p["velocity"] *= 0.96
+
+        p["life"] -= delta
+
+        if p["life"] <= 0:
+
+            particles.remove_at(i)
+
+
+# ============================================================
+# MESSAGE SYSTEM
+# ============================================================
+
+func show_message(
+    text: String,
+    color: Color = LIGHT
+) -> void:
+
+    message = text
+    message_color = color
+    message_timer = 2.0
+
+
+func update_message(delta: float) -> void:
+
+    if message_timer > 0:
+        message_timer -= delta
+
+
+# ============================================================
+# DRAWING MAIN
+# ============================================================
+
+func _draw() -> void:
+
+    # World coordinates.
+
+    draw_set_transform(-camera_pos)
+
+    draw_world()
+    draw_base()
+    draw_resources()
+    draw_obstacles()
+    draw_tornados()
+    draw_drone()
+    draw_particles()
+
+    # Screen coordinates.
+
+    draw_set_transform(Vector2.ZERO)
+
+    draw_hud()
+
+    if game_over:
+        draw_game_over()
+
+
+# ============================================================
+# WORLD VISUALS
+# ============================================================
+
+func draw_world() -> void:
+
+    draw_rect(
+        Rect2(Vector2.ZERO, WORLD_SIZE),
+        BG
+    )
+
+    # Large ground patches.
+
+    for i in range(50):
+
+        var x := float((i * 197 + 71) % 2300) + 50
+        var y := float((i * 311 + 91) % 1700) + 50
+
+        draw_circle(
+            Vector2(x, y),
+            35 + (i % 5) * 12,
+            Color(0.8, 0.3, 0.19, 0.07)
+        )
+
+    # Sand lines.
+
+    for i in range(100):
+
+        var x := float((i * 113 + 23) % 2350) + 25
+        var y := float((i * 173 + 45) % 1750) + 25
+
+        draw_line(
+            Vector2(x, y),
+            Vector2(x + 25, y - 4),
+            Color(0.9, 0.58, 0.39, 0.12),
+            2
+        )
+
+    # Ground stones.
+
+    for star in stars:
+
+        draw_circle(
+            star["position"],
+            star["size"],
+            Color("#d28a68").darkened(0.25)
+        )
+
+    # World border.
+
+    draw_rect(
+        Rect2(Vector2.ZERO, WORLD_SIZE),
+        Color("#d18a69"),
+        false,
+        10
+    )
+
+
+# ============================================================
+# BASE VISUALS
+# ============================================================
+
+func draw_base() -> void:
+
+    var p := BASE_POS
+
+    # Base platform.
+
+    draw_circle(
+        p,
+        BASE_RADIUS + 20,
+        Color("#57342e")
+    )
+
+    draw_circle(
+        p,
+        BASE_RADIUS,
+        Color("#88604c")
+    )
+
+    draw_circle(
+        p,
+        BASE_RADIUS - 12,
+        Color("#3d4240")
+    )
+
+    # Platform markings.
+
+    draw_arc(
+        p,
+        108,
+        0,
+        TAU,
+        64,
+        GOLD,
+        3
+    )
+
+    # Reactor building.
+
+    draw_rect(
+        Rect2(p + Vector2(-60, -55), Vector2(120, 110)),
+        Color("#56615e")
+    )
+
+    draw_rect(
+        Rect2(p + Vector2(-49, -44), Vector2(98, 88)),
+        Color("#283c3d")
+    )
+
+    # Reactor core.
+
+    var pulse := 0.5 + sin(engine_phase * 2) * 0.12
+
+    draw_circle(
+        p,
+        34,
+        Color("#367d7d")
+    )
+
+    draw_circle(
+        p,
+        25,
+        Color("#6dd7d0")
+    )
+
+    draw_circle(
+        p,
+        16,
+        Color(
+            0.55,
+            0.95,
+            0.88,
+            pulse
+        )
+    )
+
+    # Pipes.
+
+    draw_rect(
+        Rect2(p + Vector2(-85, -15), Vector2(25, 30)),
+        Color("#9b7256")
+    )
+
+    draw_rect(
+        Rect2(p + Vector2(60, -15), Vector2(25, 30)),
+        Color("#9b7256")
+    )
+
+    # Landing lights.
+
+    for i in range(8):
+
+        var angle := TAU * i / 8
+
+        var light_pos := p + Vector2(
+            cos(angle),
+            sin(angle)
+        ) * 115
+
+        draw_circle(
+            light_pos,
+            5,
+            CYAN
+        )
+
+    draw_string(
+        font,
+        p + Vector2(-42, 155),
+        "MARS BASE",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        16,
+        LIGHT
+    )
+
+    draw_string(
+        font,
+        p + Vector2(-60, 174),
+        "BIOREACTOR FACILITY",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        10,
+        GOLD
+    )
+
+
+# ============================================================
+# RESOURCE VISUALS
+# ============================================================
+
+func draw_resources() -> void:
+
+    for resource in resources:
+
+        if resource["collected"]:
+            continue
+
+        var p: Vector2 = resource["position"]
+
+        var color: Color = resource["color"]
+
+        var pulse := sin(engine_phase * 3 + resource["phase"])
+
+        draw_circle(
+            p,
+            13 + pulse * 2,
+            Color(
+                color.r,
+                color.g,
+                color.b,
+                0.12
+            )
+        )
+
+        draw_circle(
+            p,
+            8,
+            Color("#282b2a")
+        )
+
+        draw_circle(
+            p,
+            5,
+            color
+        )
+
+        draw_circle(
+            p + Vector2(-2, -2),
+            2,
+            LIGHT
+        )
+
+
+# ============================================================
+# OBSTACLE VISUALS
+# ============================================================
+
+func draw_obstacles() -> void:
+
+    for obstacle in obstacles:
+
+        var p: Vector2 = obstacle["position"]
+
+        var radius: float = obstacle["radius"]
+
+        draw_circle(
+            p + Vector2(5, 7),
+            radius,
+            Color(0, 0, 0, 0.22)
+        )
+
+        draw_circle(
+            p,
+            radius,
+            obstacle["color"]
+        )
+
+        draw_arc(
+            p + Vector2(-4, -5),
+            radius * 0.7,
+            PI,
+            TAU,
+            24,
+            Color("#d68a69"),
+            3
+        )
+
+        draw_line(
+            p + Vector2(-radius * 0.4, 0),
+            p + Vector2(radius * 0.3, -radius * 0.4),
+            Color("#53342d"),
+            3
+        )
+
+
+# ============================================================
+# TORNADO VISUALS
+# ============================================================
+
+func draw_tornados() -> void:
+
+    for tornado in tornados:
+
+        var p: Vector2 = tornado["position"]
+
+        var radius: float = tornado["radius"]
+
+        var rotation: float = tornado["rotation"]
+
+        # Outer dust cloud.
+
+        draw_circle(
+            p,
+            radius,
+            Color(0.7, 0.32, 0.21, 0.12)
+        )
+
+        draw_circle(
+            p,
+            radius * 0.72,
+            Color(0.85, 0.48, 0.29, 0.16)
+        )
+
+        # Rotating spiral.
+
+        for i in range(5):
+
+            var angle := rotation + TAU * i / 5
+
+            var distance := radius * (0.25 + float(i) * 0.12)
+
+            var point := p + Vector2(
+                cos(angle),
+                sin(angle)
+            ) * distance
+
+            draw_arc(
+                point,
+                radius * 0.23,
+                rotation,
+                rotation + PI * 1.4,
+                24,
+                Color(0.95, 0.62, 0.42, 0.5),
+                5
+            )
+
+        draw_circle(
+            p,
+            radius * 0.16,
+            Color(0.5, 0.25, 0.19, 0.6)
+        )
+
+
+# ============================================================
+# DRONE VISUALS
+# ============================================================
+
+func draw_drone() -> void:
+
+    var p := player_pos
+
+    var angle := 0.0
+
+    if player_velocity.length() > 5:
+
+        angle = player_velocity.angle()
+
+    # Engine glow.
+
+    var back := Vector2(
+        cos(angle + PI),
+        sin(angle + PI)
+    )
+
+    draw_circle(
+        p + back * 17,
+        15,
+        Color(0.3, 0.85, 0.9, 0.16)
+    )
+
+    if boost_active:
+
+        draw_circle(
+            p + back * 25,
+            11,
+            Color(0.4, 0.9, 1.0, 0.4)
+        )
+
+    # Drone shadow.
+
+    draw_circle(
+        p + Vector2(4, 8),
+        21,
+        Color(0, 0, 0, 0.25)
+    )
+
+    # Rotated drone body.
+
+    var points := PackedVector2Array([
+        Vector2(24, 0),
+        Vector2(-12, -15),
+        Vector2(-19, -9),
+        Vector2(-19, 9),
+        Vector2(-12, 15)
+    ])
+
+    var transformed := PackedVector2Array()
+
+    for point in points:
+
+        transformed.append(
+            p + point.rotated(angle)
+        )
+
+    draw_colored_polygon(
+        transformed,
+        Color("#a8b8b4")
+    )
+
+    # Central cockpit.
+
+    draw_circle(
+        p,
+        9,
+        Color("#334e51")
+    )
+
+    draw_circle(
+        p,
+        5,
+        CYAN
+    )
+
+    # Rotor arms.
+
+    for i in range(4):
+
+        var rotor_angle := angle + TAU * i / 4
+
+        var rotor := p + Vector2(
+            cos(rotor_angle),
+            sin(rotor_angle)
+        ) * 23
+
+        draw_line(
+            p,
+            rotor,
+            Color("#778b86"),
+            3
+        )
+
+        draw_circle(
+            rotor,
+            5,
+            Color("#d2ded7")
+        )
+
+        draw_circle(
+            rotor,
+            2,
+            CYAN
+        )
+
+    # Health light.
+
+    if hp < 40:
+
+        draw_circle(
+            p,
+            27 + sin(engine_phase * 12) * 3,
+            Color(1, 0.1, 0.1, 0.2)
+        )
+
+
+# ============================================================
+# PARTICLE VISUALS
+# ============================================================
+
+func draw_particles() -> void:
+
+    for particle in particles:
+
+        var alpha := clampf(
+            particle["life"] / particle["max_life"],
+            0,
+            1
+        )
+
+        var c: Color = particle["color"]
+
+        c.a = alpha
+
+        draw_circle(
+            particle["position"],
+            particle["size"] * alpha,
+            c
+        )
+
+
+# ============================================================
+# HUD
+# ============================================================
+
+func draw_hud() -> void:
+
+    var screen := get_viewport_rect().size
+
+    draw_rect(
+        Rect2(0, 0, screen.x, 100),
+        Color("#202b2c")
+    )
+
+    draw_line(
+        Vector2(0, 100),
+        Vector2(screen.x, 100),
+        Color("#9b6b52"),
+        2
+    )
+
+    # Title.
+
+    draw_string(
+        font,
+        Vector2(22, 32),
+        "MEAT ON MARS",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        22,
+        LIGHT
+    )
+
+    draw_string(
+        font,
+        Vector2(23, 55),
+        "SCRAP RUN / EXPEDITION SYSTEM",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        10,
+        GOLD
+    )
+
+    # Health.
+
+    draw_string(
+        font,
+        Vector2(275, 29),
+        "DRONE INTEGRITY",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        11,
+        LIGHT
+    )
+
+    draw_rect(
+        Rect2(275, 42, 160, 12),
+        Color("#492f30")
+    )
+
+    var health_color := GREEN
+
+    if hp < 35:
+        health_color = RED
+
+    draw_rect(
+        Rect2(275, 42, 160 * hp / MAX_HP, 12),
+        health_color
+    )
+
+    draw_string(
+        font,
+        Vector2(275, 72),
+        "%d / 100 HP" % int(hp),
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        12,
+        LIGHT
+    )
+
+    # Cargo.
+
+    draw_string(
+        font,
+        Vector2(475, 29),
+        "CARGO HOLD",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        11,
+        LIGHT
+    )
+
+    draw_string(
+        font,
+        Vector2(475, 55),
+        "%d / %d" % [cargo_total, MAX_CARGO],
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        20,
+        GOLD
+    )
+
+    # Reactor production.
+
+    draw_string(
+        font,
+        Vector2(650, 29),
+        "BURGER PRODUCTION",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        11,
+        LIGHT
+    )
+
+    draw_string(
+        font,
+        Vector2(650, 55),
+        "%d / SEC" % reactor_level,
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        20,
+        GREEN
+    )
+
+    # Total burgers.
+
+    draw_string(
+        font,
+        Vector2(860, 29),
+        "TOTAL BURGERS",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        11,
+        LIGHT
+    )
+
+    draw_string(
+        font,
+        Vector2(860, 55),
+        str(int(total_burgers)),
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        20,
+        GOLD
+    )
+
+    draw_minimap()
+    draw_bottom_panel()
+
+
+# ============================================================
+# MINIMAP
+# ============================================================
+
+func draw_minimap() -> void:
+
+    var screen := get_viewport_rect().size
+
+    var map_position := Vector2(
+        screen.x - 175,
+        120
+    )
+
+    var map_size := Vector2(150, 112)
+
+    draw_rect(
+        Rect2(map_position, map_size),
+        Color("#202b2c")
+    )
+
+    draw_rect(
+        Rect2(map_position, map_size),
+        Color("#9a7862"),
+        false,
+        2
+    )
+
+    var scale_x := map_size.x / WORLD_SIZE.x
+    var scale_y := map_size.y / WORLD_SIZE.y
+
+    # Base.
+
+    draw_circle(
+        map_position + Vector2(
+            BASE_POS.x * scale_x,
+            BASE_POS.y * scale_y
+        ),
+        4,
+        GREEN
+    )
+
+    # Tornadoes.
+
+    for tornado in tornados:
+
+        var p: Vector2 = tornado["position"]
+
+        draw_circle(
+            map_position + Vector2(
+                p.x * scale_x,
+                p.y * scale_y
+            ),
+            3,
+            RED
+        )
+
+    # Player.
+
+    draw_circle(
+        map_position + Vector2(
+            player_pos.x * scale_x,
+            player_pos.y * scale_y
+        ),
+        4,
+        CYAN
+    )
+
+    draw_string(
+        font,
+        map_position + Vector2(0, 128),
+        "MARS SCANNER",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        10,
+        LIGHT
+    )
+
+
+# ============================================================
+# BOTTOM PANEL
+# ============================================================
+
+func draw_bottom_panel() -> void:
+
+    var screen := get_viewport_rect().size
+
+    draw_rect(
+        Rect2(0, screen.y - 84, screen.x, 84),
+        Color("#202b2c")
+    )
+
+    draw_line(
+        Vector2(0, screen.y - 84),
+        Vector2(screen.x, screen.y - 84),
+        Color("#9b6b52"),
+        2
+    )
+
+    draw_string(
+        font,
+        Vector2(22, screen.y - 55),
+        "WASD: FLY",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        12,
+        LIGHT
+    )
+
+    draw_string(
+        font,
+        Vector2(22, screen.y - 30),
+        "SHIFT: BOOST",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        12,
+        GOLD
+    )
+
+    draw_string(
+        font,
+        Vector2(190, screen.y - 55),
+        "E: COLLECT / DEPOSIT",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        12,
+        CYAN
+    )
+
+    draw_string(
+        font,
+        Vector2(190, screen.y - 30),
+        "RETURN TO THE BASE TO SAVE CARGO",
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        11,
+        MUTED
+    )
+
+    var distance := int(
+        player_pos.distance_to(BASE_POS)
+    )
+
+    draw_string(
+        font,
+        Vector2(590, screen.y - 55),
+        "BASE DISTANCE: %d M" % distance,
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        12,
+        GOLD
+    )
+
+    draw_string(
+        font,
+        Vector2(590, screen.y - 30),
+        "EXPEDITION: %02d:%02d" % [
+            int(expedition_time) / 60,
+            int(expedition_time) % 60
+        ],
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        11,
+        MUTED
+    )
+
+    draw_string(
+        font,
+        Vector2(850, screen.y - 55),
+        "METAL %d  CHIP %d  CELL %d" % [
+            cargo["METAL"],
+            cargo["CHIP"],
+            cargo["CELL"]
+        ],
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        12,
+        LIGHT
+    )
+
+    draw_string(
+        font,
+        Vector2(850, screen.y - 30),
+        "COLLECTED: %d" % collected_total,
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        11,
+        GREEN
+    )
+
+
+# ============================================================
+# GAME OVER
+# ============================================================
+
+func draw_game_over() -> void:
+
+    var screen := get_viewport_rect().size
+
+    draw_rect(
+        Rect2(Vector2.ZERO, screen),
+        Color(0.04, 0.05, 0.06, 0.85)
+    )
+
+    draw_string(
+        font,
+        Vector2(screen.x / 2, 245),
+        "DRONE DESTROYED",
+        HORIZONTAL_ALIGNMENT_CENTER,
+        500,
+        32,
+        RED
+    )
+
+    draw_string(
+        font,
+        Vector2(screen.x / 2, 300),
+        "EXPEDITION FAILED",
+        HORIZONTAL_ALIGNMENT_CENTER,
+        500,
+        17,
+        LIGHT
+    )
+
+    draw_string(
+        font,
+        Vector2(screen.x / 2, 365),
+        "COMPONENTS COLLECTED: %d" % collected_total,
+        HORIZONTAL_ALIGNMENT_CENTER,
+        500,
+        16,
+        GOLD
+    )
+
+    draw_string(
+        font,
+        Vector2(screen.x / 2, 405),
+        "BURGERS PRODUCED: %d" % int(total_burgers),
+        HORIZONTAL_ALIGNMENT_CENTER,
+        500,
+        16,
+        GREEN
+    )
+
+    draw_string(
+        font,
+        Vector2(screen.x / 2, 490),
+        "PRESS R TO DEPLOY ANOTHER DRONE",
+        HORIZONTAL_ALIGNMENT_CENTER,
+        600,
+        16,
+        CYAN
+    )
